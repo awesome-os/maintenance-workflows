@@ -1,0 +1,54 @@
+name: Reusable — Sync Repo RELEASES.md
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: Target branch to commit RELEASES.md to
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: write
+
+jobs:
+  sync-releases-md:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repo
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Checkout awesome-os/infra tooling
+        uses: actions/checkout@v4
+        with:
+          repository: awesome-os/infra
+          path: .infra-tooling
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Regenerate & validate RELEASES.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node .infra-tooling/scripts/sync-releases.mts --repo "${{ github.repository }}" --write RELEASES.md
+          node .infra-tooling/scripts/sync-releases.mts --check RELEASES.md
+          rm -rf .infra-tooling
+
+      - name: Commit & push RELEASES.md if changed
+        run: |
+          if [ -n "$(git status --porcelain RELEASES.md)" ]; then
+            git config user.name "awesome-os-bot"
+            git config user.email "bot@awesome-os.dev"
+            git add RELEASES.md
+            git commit -m "chore(releases): auto-update RELEASES.md [skip ci]"
+            git pull --rebase origin "${{ inputs.branch }}"
+            git push origin "${{ inputs.branch }}"
+          else
+            echo "RELEASES.md is already up to date."
+          fi
