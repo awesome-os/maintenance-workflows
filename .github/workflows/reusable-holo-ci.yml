@@ -64,6 +64,47 @@ jobs:
         with:
           node-version: ${{ inputs.node-version }}
 
+      - name: Validate architecture metadata (zone/plane/specialize/defaultProfile)
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const manifestPath = "manifest.json";
+            if (!fs.existsSync(manifestPath)) {
+              console.log("No manifest.json found; skipping architecture metadata validation.");
+              process.exit(0);
+            }
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+            if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+              console.error("::error::manifest.json must be a JSON object");
+              process.exit(1);
+            }
+            const has = (k) => Object.prototype.hasOwnProperty.call(manifest, k);
+            const validZones = new Set(["boot", "runtime", "toolchain", "product", "org"]);
+            const validPlanes = new Set(["abi", "bus", "drivers", "core", "policy"]);
+            const profileRe = /^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+@(static|dispatch)$/;
+            const errors = [];
+
+            if (has("zone") && !validZones.has(manifest.zone)) {
+              errors.push(`manifest.json field "zone" must be one of ${[...validZones].join(", ")}; got ${JSON.stringify(manifest.zone)}`);
+            }
+            if (has("plane") && manifest.plane !== null && !validPlanes.has(manifest.plane)) {
+              errors.push(`manifest.json field "plane" must be null or one of ${[...validPlanes].join(", ")}; got ${JSON.stringify(manifest.plane)}`);
+            }
+            if (has("specialize") && typeof manifest.specialize !== "boolean") {
+              errors.push(`manifest.json field "specialize" must be a boolean; got ${JSON.stringify(manifest.specialize)}`);
+            }
+            if (has("defaultProfile") && (typeof manifest.defaultProfile !== "string" || !profileRe.test(manifest.defaultProfile))) {
+              errors.push(`manifest.json field "defaultProfile" must match ${profileRe}; got ${JSON.stringify(manifest.defaultProfile)}`);
+            }
+
+            if (errors.length > 0) {
+              for (const err of errors) console.error("::error::" + err);
+              process.exit(1);
+            }
+            console.log("Architecture metadata validation passed.");
+          '
+
       - name: Run holo-ci (${{ inputs.phase }})
         id: run-holo-ci
         working-directory: ${{ inputs.working-directory }}
