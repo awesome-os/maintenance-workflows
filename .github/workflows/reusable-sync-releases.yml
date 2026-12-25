@@ -36,9 +36,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          T0=$(node -e 'console.log(Date.now())')
           node .infra-tooling/scripts/sync-releases.mts --repo "${{ github.repository }}" --write RELEASES.md
           node .infra-tooling/scripts/sync-releases.mts --check RELEASES.md
           rm -rf .infra-tooling
+          MS=$(( $(node -e 'console.log(Date.now())') - T0 ))
+          echo "[timing] sync-releases -> ${MS} ms"
+          {
+            echo "### Step Timings — Sync RELEASES.md"
+            echo "| Step | Duration | Status |"
+            echo "| :--- | ---: | :--- |"
+            echo "| \`sync-releases\` | ${MS} ms | PASS |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Commit & push RELEASES.md if changed
         run: |

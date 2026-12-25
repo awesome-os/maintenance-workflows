@@ -112,6 +112,7 @@ jobs:
           HOLO_CI_EXTRA_ARGS: ${{ inputs.extra-args }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          T0=$(node -e 'console.log(Date.now())')
           EXTRA_ARGS=()
           if [ -n "${HOLO_CI_EXTRA_ARGS:-}" ]; then
             read -r -a EXTRA_ARGS <<< "${HOLO_CI_EXTRA_ARGS}"
@@ -123,6 +124,14 @@ jobs:
             --receipt "${{ github.workspace }}/holo-ci-receipt.ndjson" \
             "${EXTRA_ARGS[@]}"
           CLI_EXIT=$?
+          MS_CLI=$(( $(node -e 'console.log(Date.now())') - T0 ))
+          echo "[timing] holo-ci:${{ inputs.phase }} -> ${MS_CLI} ms (exit=${CLI_EXIT})"
+          {
+            echo "### Step Timings — Holo-CI (${{ inputs.phase }})"
+            echo "| Step | Duration | Exit |"
+            echo "| :--- | ---: | :--- |"
+            echo "| \`holo-ci:${{ inputs.phase }}\` | ${MS_CLI} ms | ${CLI_EXIT} |"
+          } >> "$GITHUB_STEP_SUMMARY"
           if [ "${{ inputs.phase }}" = "verify" ] && [ -f boundary.json ]; then
             node "${{ github.workspace }}/.holo-ci-runtime/holo-ci/cli.mts" boundary-audit \
               --config "${{ inputs.config-path }}" \
