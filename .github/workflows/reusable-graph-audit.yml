@@ -1,0 +1,96 @@
+name: Reusable — DEPS Graph Integrity Audit
+
+on:
+  workflow_call:
+    inputs:
+      deps_path:
+        description: Path to DEPS.json in the caller repository
+        required: false
+        type: string
+        default: DEPS.json
+      strict_islands:
+        description: Fail the job if unreferenced island core repos are detected
+        required: false
+        type: boolean
+        default: false
+      scan_urls:
+        description: Optional comma-separated files or directories to scan for manifest.json / .desktop URLs
+        required: false
+        type: string
+        default: ''
+      check_remote:
+        description: Probe extracted URLs over HTTP(S) HEAD/GET when scan_urls is set
+        required: false
+        type: boolean
+        default: false
+      node_version:
+        description: Node.js version to run the graph integrity CLI
+        required: false
+        type: string
+        default: '24'
+
+permissions:
+  contents: read
+
+jobs:
+  graph-integrity-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v4
+
+      - name: Checkout awesome-os/infra tooling
+        uses: actions/checkout@v4
+        with:
+          repository: awesome-os/infra
+          path: .infra-tooling
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Run graph integrity audit
+        env:
+          DEPS_PATH: ${{ inputs.deps_path }}
+          STRICT_ISLANDS: ${{ inputs.strict_islands }}
+          SCAN_URLS: ${{ inputs.scan_urls }}
+          CHECK_REMOTE: ${{ inputs.check_remote }}
+        run: |
+          T0=$(node -e 'console.log(Date.now())')
+          ARGS=(--deps "$DEPS_PATH")
+          if [ "$STRICT_ISLANDS" = "true" ]; then
+            ARGS+=(--strict-islands)
+          fi
+          if [ -n "$SCAN_URLS" ]; then
+            ARGS+=(--scan-urls "$SCAN_URLS")
+          fi
+          if [ "$CHECK_REMOTE" = "true" ]; then
+            ARGS+=(--check-remote)
+          fi
+
+          STATUS="PASS"
+          if ! node .infra-tooling/tools/check-graph-integrity.mts "${ARGS[@]}" | tee /tmp/graph-integrity.txt; then
+            STATUS="FAIL"
+          fi
+          MS=$(( $(node -e 'console.log(Date.now())') - T0 ))
+          echo "[timing] graph-integrity-audit -> ${MS} ms"
+          {
+            echo "### Step Timings — DEPS Graph Integrity Audit"
+            echo "| Step | Duration | Status |"
+            echo "| :--- | ---: | :--- |"
+            echo "| \`graph-integrity-audit\` | ${MS} ms | ${STATUS} |"
+            echo ""
+            echo "<details><summary>Full Audit Output</summary>"
+            echo ""
+            echo '```text'
+            cat /tmp/graph-integrity.txt
+            echo '```'
+            echo ""
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          rm -rf .infra-tooling
+          if [ "$STATUS" != "PASS" ]; then
+            exit 1
+          fi
