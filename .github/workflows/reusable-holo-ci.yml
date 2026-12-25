@@ -69,39 +69,17 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
-            const manifestPath = "manifest.json";
-            if (!fs.existsSync(manifestPath)) {
-              console.log("No manifest.json found; skipping architecture metadata validation.");
-              process.exit(0);
-            }
-            const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-            if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
-              console.error("::error::manifest.json must be a JSON object");
-              process.exit(1);
-            }
-            const has = (k) => Object.prototype.hasOwnProperty.call(manifest, k);
-            const validZones = new Set(["boot", "runtime", "toolchain", "product", "org"]);
-            const validPlanes = new Set(["abi", "bus", "drivers", "core", "policy"]);
-            const profileRe = /^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+@(static|dispatch)$/;
-            const errors = [];
-
-            if (has("zone") && !validZones.has(manifest.zone)) {
-              errors.push(`manifest.json field "zone" must be one of ${[...validZones].join(", ")}; got ${JSON.stringify(manifest.zone)}`);
-            }
-            if (has("plane") && manifest.plane !== null && !validPlanes.has(manifest.plane)) {
-              errors.push(`manifest.json field "plane" must be null or one of ${[...validPlanes].join(", ")}; got ${JSON.stringify(manifest.plane)}`);
-            }
-            if (has("specialize") && typeof manifest.specialize !== "boolean") {
-              errors.push(`manifest.json field "specialize" must be a boolean; got ${JSON.stringify(manifest.specialize)}`);
-            }
-            if (has("defaultProfile") && (typeof manifest.defaultProfile !== "string" || !profileRe.test(manifest.defaultProfile))) {
-              errors.push(`manifest.json field "defaultProfile" must match ${profileRe}; got ${JSON.stringify(manifest.defaultProfile)}`);
-            }
-
-            if (errors.length > 0) {
-              for (const err of errors) console.error("::error::" + err);
-              process.exit(1);
-            }
+            if (!fs.existsSync("manifest.json")) { console.log("No manifest.json found; skipping architecture metadata validation."); process.exit(0); }
+            const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            if (!m || typeof m !== "object" || Array.isArray(m)) { console.error("::error::manifest.json must be a JSON object"); process.exit(1); }
+            const has = (k) => Object.prototype.hasOwnProperty.call(m, k), errs = [];
+            const zones = new Set(["boot", "runtime", "toolchain", "product", "org"]), planes = new Set(["abi", "bus", "drivers", "core", "policy"]);
+            const re = /^[a-z0-9_]+-[a-z0-9_]+-[a-z0-9_]+@(static|dispatch)$/;
+            if (has("zone") && !zones.has(m.zone)) errs.push(`manifest.json field "zone" must be one of ${[...zones].join(", ")}; got ${JSON.stringify(m.zone)}`);
+            if (has("plane") && m.plane !== null && !planes.has(m.plane)) errs.push(`manifest.json field "plane" must be null or one of ${[...planes].join(", ")}; got ${JSON.stringify(m.plane)}`);
+            if (has("specialize") && typeof m.specialize !== "boolean") errs.push(`manifest.json field "specialize" must be a boolean; got ${JSON.stringify(m.specialize)}`);
+            if (has("defaultProfile") && (typeof m.defaultProfile !== "string" || !re.test(m.defaultProfile))) errs.push(`manifest.json field "defaultProfile" must match ${re}; got ${JSON.stringify(m.defaultProfile)}`);
+            if (errs.length) { for (const e of errs) console.error("::error::" + e); process.exit(1); }
             console.log("Architecture metadata validation passed.");
           '
 
@@ -126,54 +104,21 @@ jobs:
           CLI_EXIT=$?
           MS_CLI=$(( $(node -e 'console.log(Date.now())') - T0 ))
           echo "[timing] holo-ci:${{ inputs.phase }} -> ${MS_CLI} ms (exit=${CLI_EXIT})"
-          {
-            echo "### Step Timings — Holo-CI (${{ inputs.phase }})"
-            echo "| Step | Duration | Exit |"
-            echo "| :--- | ---: | :--- |"
-            echo "| \`holo-ci:${{ inputs.phase }}\` | ${MS_CLI} ms | ${CLI_EXIT} |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          printf "### Step Timings — Holo-CI (${{ inputs.phase }})\n| Step | Duration | Exit |\n| :--- | ---: | :--- |\n| \`holo-ci:${{ inputs.phase }}\` | %s ms | %s |\n" "${MS_CLI}" "${CLI_EXIT}" >> "$GITHUB_STEP_SUMMARY"
           if [ "${{ inputs.phase }}" = "verify" ] && [ -f boundary.json ]; then
-            node "${{ github.workspace }}/.holo-ci-runtime/holo-ci/cli.mts" boundary-audit \
-              --config "${{ inputs.config-path }}" \
-              --boundary boundary.json \
-              --min-score 95 \
-              --emit-summary \
-              --receipt "${{ github.workspace }}/holo-ci-receipt.ndjson"
-            BOUNDARY_EXIT=$?
-            if [ "${BOUNDARY_EXIT}" -ne 0 ]; then
-              CLI_EXIT="${BOUNDARY_EXIT}"
-            fi
+            node "${{ github.workspace }}/.holo-ci-runtime/holo-ci/cli.mts" boundary-audit --config "${{ inputs.config-path }}" --boundary boundary.json --min-score 95 --emit-summary --receipt "${{ github.workspace }}/holo-ci-receipt.ndjson"
+            BOUNDARY_EXIT=$?; [ "${BOUNDARY_EXIT}" -ne 0 ] && CLI_EXIT="${BOUNDARY_EXIT}"
           fi
           if [ "${{ inputs.phase }}" = "verify" ] && [ -f scripts/doc-data-sync.mts ]; then
             node scripts/doc-data-sync.mts check --json
-            DOC_SYNC_EXIT=$?
-            if [ "${DOC_SYNC_EXIT}" -ne 0 ]; then
-              CLI_EXIT="${DOC_SYNC_EXIT}"
-            fi
+            DOC_SYNC_EXIT=$?; [ "${DOC_SYNC_EXIT}" -ne 0 ] && CLI_EXIT="${DOC_SYNC_EXIT}"
           fi
           if [ "${{ inputs.phase }}" = "verify" ]; then
             node "${{ github.workspace }}/.holo-ci-runtime/holo-ci/cli.mts" audit-stack --cwd . --mode exhaust --emit-summary --out "${{ github.workspace }}/b8g-audit-push.json" --receipt "${{ github.workspace }}/holo-ci-receipt.ndjson"
-            AUDIT_EXIT=$?
-            [ "${AUDIT_EXIT}" -ne 0 ] && CLI_EXIT="${AUDIT_EXIT}"
+            AUDIT_EXIT=$?; [ "${AUDIT_EXIT}" -ne 0 ] && CLI_EXIT="${AUDIT_EXIT}"
           fi
           set -e
-          BUMPED=$(node -e '
-            const fs = require("node:fs");
-            const file = process.argv[1];
-            let bumped = false;
-            if (fs.existsSync(file)) {
-              const lines = fs.readFileSync(file, "utf8").trim().split(/\r?\n/).filter(Boolean);
-              for (const line of lines) {
-                try {
-                  const r = JSON.parse(line);
-                  if ((r.bump && r.bump.bumpedCount > 0) || (r.bump && r.bump.packageBump && r.bump.packageBump.updated)) {
-                    bumped = true;
-                  }
-                } catch {}
-              }
-            }
-            process.stdout.write(bumped ? "true" : "false");
-          ' "${{ github.workspace }}/holo-ci-receipt.ndjson")
+          BUMPED=$(node -e 'const fs=require("node:fs"),f=process.argv[1];let b=false;if(fs.existsSync(f))for(const l of fs.readFileSync(f,"utf8").trim().split(/\r?\n/).filter(Boolean))try{const r=JSON.parse(l);if(r.bump?.bumpedCount>0||r.bump?.packageBump?.updated)b=true;}catch{}process.stdout.write(b?"true":"false");' "${{ github.workspace }}/holo-ci-receipt.ndjson")
           echo "bumped=${BUMPED}" >> "${GITHUB_OUTPUT}"
           exit "${CLI_EXIT}"
 

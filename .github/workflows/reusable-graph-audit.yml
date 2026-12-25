@@ -35,18 +35,19 @@ permissions:
 jobs:
   graph-integrity-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout caller repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Checkout awesome-os/infra tooling
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: awesome-os/infra
           path: .infra-tooling
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node_version }}
 
