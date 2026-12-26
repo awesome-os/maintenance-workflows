@@ -6,6 +6,15 @@ on:
       node_version:
         type: string
         default: '24'
+      working_directory:
+        type: string
+        default: '.'
+      setup_zig:
+        type: boolean
+        default: false
+      zig_version:
+        type: string
+        default: '0.14.0'
       run_native_build:
         type: boolean
         default: false
@@ -36,6 +45,12 @@ jobs:
         with:
           node-version: ${{ inputs.node_version }}
 
+      - name: Setup Zig (optional)
+        if: inputs.setup_zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ inputs.zig_version }}
+
       - name: Check workflow hygiene (actions@v7 + timeout-minutes)
         shell: bash
         run: |
@@ -60,6 +75,7 @@ jobs:
 
       - name: Run tests (with timing)
         shell: bash
+        working-directory: ${{ inputs.working_directory }}
         run: |
           node -e '
             const { spawnSync } = require("node:child_process");
@@ -75,6 +91,7 @@ jobs:
       - name: Native build & selftest (optional)
         if: inputs.run_native_build
         shell: bash
+        working-directory: ${{ inputs.working_directory }}
         run: |
           node -e '
             const { spawnSync } = require("node:child_process");
