@@ -1,0 +1,86 @@
+name: Reusable Baseline Quality Gate
+
+on:
+  workflow_call:
+    inputs:
+      node_version:
+        type: string
+        default: '24'
+      run_native_build:
+        type: boolean
+        default: false
+      native_build_cmd:
+        type: string
+        default: 'node scripts/build-native.mts'
+
+permissions:
+  contents: read
+
+jobs:
+  baseline-hygiene:
+    name: Baseline Gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Check workflow hygiene (actions@v7 + timeout-minutes)
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = ".github/workflows";
+            const errors = [];
+            if (fs.existsSync(dir)) {
+              for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml") || x.endsWith(".yaml"))) {
+                const txt = fs.readFileSync(path.join(dir, f), "utf8");
+                if (/actions\/checkout@v[0-6]\b/.test(txt)) errors.push(`${f}: uses legacy actions/checkout (< v7)`);
+                if (/runs-on:/.test(txt) && !/timeout-minutes:/.test(txt)) errors.push(`${f}: missing timeout-minutes`);
+              }
+            }
+            if (errors.length) {
+              console.error("Baseline workflow hygiene failures:\n- " + errors.join("\n- "));
+              process.exit(1);
+            }
+            console.log("OK: workflow hygiene passed.");
+          '
+
+      - name: Run tests (with timing)
+        shell: bash
+        run: |
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const t0 = performance.now();
+            const r = spawnSync("npm", ["test"], { stdio: "inherit", shell: process.platform === "win32" });
+            const ms = (performance.now() - t0).toFixed(1);
+            const line = `[timing] baseline npm test (${{ matrix.os }}) -> ${ms} ms (${r.status === 0 ? "PASS" : "FAIL"})`;
+            console.log(line);
+            if (process.env.GITHUB_STEP_SUMMARY) require("node:fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${line}\n`);
+            process.exit(r.status ?? 1);
+          '
+
+      - name: Native build & selftest (optional)
+        if: inputs.run_native_build
+        shell: bash
+        run: |
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const t0 = performance.now();
+            const r = spawnSync("${{ inputs.native_build_cmd }}", { stdio: "inherit", shell: true });
+            const ms = (performance.now() - t0).toFixed(1);
+            console.log(`[timing] native-build (${{ matrix.os }}) -> ${ms} ms (${r.status === 0 ? "PASS" : "FAIL"})`);
+            process.exit(r.status ?? 1);
+          '
