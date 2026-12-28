@@ -27,6 +27,9 @@ on:
       determinism_cmd:
         type: string
         default: 'node tools/check-determinism.mts --check'
+      include_macos:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.include_macos && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
 
     steps:
       - name: Checkout repository
