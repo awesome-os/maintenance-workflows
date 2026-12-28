@@ -1,0 +1,132 @@
+name: Reusable Multi-OS Prebuild
+
+on:
+  workflow_call:
+    inputs:
+      node_version: { type: string, default: '24' }
+      working_directory: { type: string, default: '.' }
+      build_cmd: { type: string, required: true }
+      artifact_glob: { type: string, required: true }
+      selftest_cmd: { type: string, default: '' }
+      capability_id: { type: string, default: '' }
+      include_macos: { type: boolean, default: false }
+      publish_release: { type: boolean, default: true }
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Prebuild (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.include_macos && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Run build and optional selftest (timed)
+        shell: bash
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          BUILD_CMD: ${{ inputs.build_cmd }}
+          SELFTEST_CMD: ${{ inputs.selftest_cmd }}
+          RUNNER_OS_LABEL: ${{ matrix.os }}
+        run: |
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const run = (label, cmd) => {
+              const t0 = performance.now();
+              const r = spawnSync(cmd, { stdio: "inherit", shell: true });
+              const ms = (performance.now() - t0).toFixed(1);
+              const line = `[timing] ${label} (${process.env.RUNNER_OS_LABEL}) -> ${ms} ms (${r.status === 0 ? "PASS" : "FAIL"})`;
+              console.log(line);
+              if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${line}\n`);
+              if (r.status !== 0) process.exit(r.status ?? 1);
+            };
+            run("prebuild", process.env.BUILD_CMD);
+            if (process.env.SELFTEST_CMD) run("selftest", process.env.SELFTEST_CMD);
+          '
+
+      - name: Stage release artifacts, SHA256SUMS.txt, and OCI v3 manifest
+        shell: bash
+        env:
+          WORK_DIR: ${{ inputs.working_directory }}
+          ARTIFACT_GLOB: ${{ inputs.artifact_glob }}
+          CAPABILITY_ID: ${{ inputs.capability_id }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const crypto = require("node:crypto");
+            const cwd = path.resolve(process.env.WORK_DIR || ".");
+            const outDir = path.resolve("release");
+            fs.rmSync(outDir, { recursive: true, force: true });
+            fs.mkdirSync(outDir, { recursive: true });
+            const manifestPath = path.join(cwd, "manifest.json");
+            const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : {};
+            const target = `${process.platform}-${process.arch}`;
+            const abi = manifest.abi || `node${process.versions.modules}`;
+            const capId = process.env.CAPABILITY_ID || manifest.id || manifest.name || path.basename(process.env.REPO || cwd);
+            const tag = process.env.REF_NAME || "";
+            const files = fs.globSync(process.env.ARTIFACT_GLOB, { cwd }).filter((f) => fs.statSync(path.join(cwd, f)).isFile()).sort();
+            if (!files.length) throw new Error(`No files matched artifact_glob: ${process.env.ARTIFACT_GLOB}`);
+            const sums = [];
+            const artifacts = files.map((rel) => {
+              const src = path.join(cwd, rel);
+              const file = path.basename(rel);
+              const buf = fs.readFileSync(src);
+              const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+              fs.copyFileSync(src, path.join(outDir, file));
+              sums.push(`${sha256}  ${file}`);
+              const ext = path.extname(file).replace(/^\./, "") || "bin";
+              const url = tag ? `https://github.com/${process.env.REPO}/releases/download/${tag}/${file}` : "";
+              return { target, format: ext, file, sha256, bytes: buf.length, urls: url ? [url] : [] };
+            });
+            fs.writeFileSync(path.join(outDir, "SHA256SUMS.txt"), sums.join("\n") + "\n");
+            const oci = { schemaVersion: 3, mediaType: "application/vnd.awesome-os.capability.prebuilt.v3+json", capabilityId: capId, target, abi, artifacts, sealed: true };
+            fs.writeFileSync(path.join(outDir, `${target}-${abi}.oci.json`), JSON.stringify(oci, null, 2) + "\n");
+            console.log(`[prebuild] staged ${artifacts.length} file(s) -> release/${target}-${abi}.oci.json`);
+          '
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: prebuild-${{ matrix.os }}
+          path: release/*
+          retention-days: 7
+
+  publish:
+    name: Publish Prebuild Release
+    needs: [build]
+    if: inputs.publish_release && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: prebuild-*
+          path: staged
+      - name: Merge SHA256SUMS.txt and upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist-release
+          sums="$(find staged -type f -name 'SHA256SUMS.txt' | sort)"
+          if [ -n "$sums" ]; then cat $sums | sort -u -k2 > dist-release/SHA256SUMS.txt; fi
+          find staged -type f ! -name 'SHA256SUMS.txt' -exec cp -f {} dist-release/ \;
+          gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 || gh release create "$TAG" -R "$REPO" --title "$TAG" --notes "Prebuilt artifacts ($TAG)."
+          gh release upload "$TAG" dist-release/* --clobber -R "$REPO"
